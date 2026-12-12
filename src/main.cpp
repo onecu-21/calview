@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "tensorphys.hpp"
 #include "workloads.hpp"
 
 static std::vector<std::unique_ptr<Workload>> make_workloads() {
@@ -22,6 +23,7 @@ static std::vector<std::unique_ptr<Workload>> make_workloads() {
   v.emplace_back(new NBody);
   v.emplace_back(new Sha);
   v.emplace_back(new Julia);
+  v.emplace_back(new TensorPhys);
   return v;
 }
 
@@ -119,6 +121,38 @@ static int selftest(sycl::queue& q, uint32_t* mem) {
     block[15] = 32;
     check("sha256 GPU matches CPU", h[12345] == sha256_first_word(block));
   }
+  {
+    TensorPhys w; w.init(q, mem);
+    float* a = reinterpret_cast<float*>(mem);
+    for (int i = 0; i < 300; ++i) w.train_step(q, a);
+    w.backprop(q, a, 12345);
+    std::vector<float> grad(TensorPhys::P);
+    q.memcpy(grad.data(), a + TensorPhys::G_, TensorPhys::P * 4).wait();
+    // 층마다 기울기가 가장 큰 가중치 하나를 수치 미분과 비교
+    bool ok = true;
+    for (int l = 0; l < 4; ++l) {
+      int lo = TensorPhys::OFF[l], hi = l == 3 ? TensorPhys::P : TensorPhys::OFF[l + 1], best = lo;
+      for (int i = lo; i < hi; ++i)
+        if (std::fabs(grad[i]) > std::fabs(grad[best])) best = i;
+      float w0;
+      q.memcpy(&w0, a + best, 4).wait();
+      auto at = [&](float value) {
+        q.memcpy(a + best, &value, 4).wait();
+        return w.backprop(q, a, 12345);
+      };
+      float e = 1e-3f, numeric = (at(w0 + e) - at(w0 - e)) / (2 * e);
+      at(w0);
+      std::printf("     layer %d: backprop %.5f, numeric %.5f\n", l, grad[best], numeric);
+      ok &= std::fabs(numeric - grad[best]) < 0.05f * std::fabs(grad[best]) + 1e-3f;
+    }
+    check("tensorphys gradient matches finite difference", ok);
+    w.init(q, mem);
+    float before = w.val_loss;
+    for (int i = 0; i < 1500; ++i) w.train_step(q, a);
+    float after = w.evaluate(q, a);
+    std::printf("     val loss %.4f -> %.4f\n", before, after);
+    check("tensorphys learns", after < 0.5f * before);
+  }
   for (auto& w : make_workloads()) {
     w->init(q, mem);
     for (uint32_t i = 0; i < 40; ++i) w->step(q, mem, i);
@@ -130,18 +164,55 @@ static int selftest(sycl::queue& q, uint32_t* mem) {
   return failed ? 1 : 0;
 }
 
+// 왼쪽은 raw, 오른쪽은 value, 아래는 상태 글자. bgr0 프레임을 표준 출력으로 내보낸다.
+static int record(sycl::queue& q, uint32_t* mem, Workload& w, int frames, int every) {
+  constexpr int W = 1024, H = 768, BAR = 40, OW = 2 * W, OH = H + BAR;
+  SDL_Surface* surf = SDL_CreateSurface(OW, OH, SDL_PIXELFORMAT_XRGB8888);
+  SDL_Renderer* ren = surf ? SDL_CreateSoftwareRenderer(surf) : nullptr;
+  if (!ren) { std::fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+  std::vector<uint32_t> host(WORDS), raw, value;
+  for (int i = 0; i < frames; ++i) {
+    w.step(q, mem, uint32_t(i));
+    if (i % every && i != frames - 1) continue;
+    q.memcpy(host.data(), mem, WORDS * 4).wait();
+    to_pixels(host, raw, View::Raw, w.is_float);
+    to_pixels(host, value, View::Value, w.is_float);
+    SDL_SetRenderDrawColor(ren, 16, 16, 20, 255);
+    SDL_RenderClear(ren);
+    SDL_SetRenderScale(ren, 2, 2);
+    SDL_SetRenderDrawColor(ren, 235, 235, 240, 255);
+    std::string left = "Calview | " + w.name + " | " + w.status();
+    SDL_RenderDebugText(ren, 8, (H + 12) / 2.0f, left.c_str());
+    const char* legend = "raw / value (+orange -blue)";
+    SDL_RenderDebugText(ren, (OW - 16) / 2.0f - 8 * std::strlen(legend), (H + 12) / 2.0f, legend);
+    SDL_RenderPresent(ren);
+    auto* px = static_cast<uint8_t*>(surf->pixels);
+    for (int y = 0; y < H; ++y) {
+      std::memcpy(px + y * surf->pitch, &raw[y * W], W * 4);
+      std::memcpy(px + y * surf->pitch + W * 4, &value[y * W], W * 4);
+    }
+    for (int y = 0; y < OH; ++y)
+      if (std::fwrite(px + y * surf->pitch, 4, OW, stdout) != OW) return 1;
+  }
+  SDL_DestroyRenderer(ren);
+  SDL_DestroySurface(surf);
+  return 0;
+}
+
 static void usage() {
-  std::puts("calview [--workload 1..8] [--value] [--dump out.ppm --frames N] [--selftest]");
+  std::puts("calview [--workload 1..9] [--value] [--dump out.ppm --frames N] [--record --frames N --every K] [--selftest]");
 }
 
 int main(int argc, char** argv) {
-  int current = 0, frames = 100;
+  int current = 0, frames = 100, every = 1;
   const char* dump = nullptr;
-  bool test = false;
+  bool test = false, rec = false;
   View view = View::Raw;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--selftest") test = true;
+    else if (a == "--record") rec = true;
+    else if (a == "--every" && i + 1 < argc) every = std::max(1, std::atoi(argv[++i]));
     else if (a == "--value") view = View::Value;
     else if (a == "--workload" && i + 1 < argc) current = std::atoi(argv[++i]) - 1;
     else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
@@ -153,7 +224,7 @@ int main(int argc, char** argv) {
 
   try {
     sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order{}};
-    std::printf("device: %s (%s)\n", q.get_device().get_info<sycl::info::device::name>().c_str(),
+    std::fprintf(stderr, "device: %s (%s)\n", q.get_device().get_info<sycl::info::device::name>().c_str(),
                 q.get_device().get_platform().get_info<sycl::info::platform::name>().c_str());
     uint32_t* mem = sycl::malloc_device<uint32_t>(WORDS, q);
     if (!mem) { std::fputs("GPU 메모리를 잡지 못했습니다.\n", stderr); return 1; }
@@ -162,6 +233,8 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> host(WORDS), px;
     workloads[current]->init(q, mem);
     int width = 1024;
+
+    if (rec) return record(q, mem, *workloads[current], frames, every);
 
     if (dump) {
       for (int i = 0; i < frames; ++i) workloads[current]->step(q, mem, i);
@@ -235,9 +308,11 @@ int main(int argc, char** argv) {
       SDL_RenderTexture(ren, tex, nullptr, nullptr);
       SDL_RenderPresent(ren);
 
-      char title[160];
-      std::snprintf(title, sizeof title, "Calview | %d %s | %s | width %d | %.1f ms%s", current + 1, w.name.c_str(),
-                    view == View::Raw ? "raw" : "value", width, ms, paused ? " | paused" : "");
+      char title[256];
+      std::string status = w.status();
+      std::snprintf(title, sizeof title, "Calview | %d %s | %s | width %d | %.1f ms%s%s%s", current + 1, w.name.c_str(),
+                    view == View::Raw ? "raw" : "value", width, ms, status.empty() ? "" : " | ", status.c_str(),
+                    paused ? " | paused" : "");
       SDL_SetWindowTitle(win, title);
     }
     SDL_DestroyTexture(tex);

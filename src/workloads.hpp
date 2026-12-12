@@ -19,6 +19,7 @@ struct Workload {
   bool is_float;  // "값 보기"에서 메모리를 어떻게 읽을지
   virtual void init(sycl::queue&, uint32_t* mem) = 0;
   virtual void step(sycl::queue&, uint32_t* mem, uint32_t frame) = 0;
+  virtual std::string status() const { return {}; }  // 창 제목에 덧붙일 말
   virtual ~Workload() = default;
   Workload(std::string n, bool f) : name(std::move(n)), is_float(f) {}
 };

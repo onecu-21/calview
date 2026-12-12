@@ -1,12 +1,14 @@
 # Calview
 
-GPGPU가 쓰는 GPU 메모리를 화면 데이터라 치고 보여 줍니다. 4바이트가 픽셀 하나(XRGB8888)입니다.
-oneAPI(SYCL) 코드를 CUDA 백엔드로 실행합니다.
+English · [한국어](README.ko-KR.md)
 
-## 필요한 것
+Shows the GPU memory that GPGPU work uses, as if it were screen data. 4 bytes make one pixel (XRGB8888).
+oneAPI (SYCL) code running on the CUDA backend.
 
-- [intel/llvm DPC++ nightly](https://github.com/intel/llvm/releases) (`sycl_linux.tar.gz`, 2026-12-12에서 확인)
-- CUDA 툴킷 (13.5에서 확인), SDL3 개발 패키지, NVIDIA GPU
+## Requirements
+
+- [intel/llvm DPC++ nightly](https://github.com/intel/llvm/releases) (`sycl_linux.tar.gz`, checked with 2026-12-12)
+- CUDA Toolkit (checked with 13.5), SDL3 development package, an NVIDIA GPU
 
 ```sh
 make DPCPP=/path/to/dpcpp CUDA=/usr/local/cuda
@@ -14,19 +16,26 @@ make test
 ./calview
 ```
 
-## 조작
+## Controls
 
-| 키 | 동작 |
+| Key | Action |
 |---|---|
-| 1–8 | 행렬곱, 추론, 정렬, FFT, 반응-확산, N-body, SHA-256, 줄리아 |
-| V | raw(메모리 그대로) / value(숫자로 해석해 색칠) |
-| `[` `]` | 화면 폭 1픽셀 조절 (Shift: 절반/2배), `0`은 1024 |
-| Space | 일시정지 |
-| S | 현재 화면을 PPM으로 저장 |
-| Q | 종료 |
+| 1–9 | Matrix multiply, inference, sort, FFT, reaction-diffusion, N-body, SHA-256, Julia, TensorPhys training |
+| V | raw (memory as is) / value (read as numbers and colored) |
+| `[` `]` | Change screen width by 1 pixel (Shift: half/double), `0` resets to 1024 |
+| Space | Pause |
+| S | Save the current screen as PPM |
+| Q | Quit |
 
-창 없이 저장하기: `./calview --workload 5 --frames 300 --dump out.ppm`
+Save without a window: `./calview --workload 5 --frames 300 --dump out.ppm`
 
-## 라이선스
+Record a training video (needs ffmpeg):
+
+```sh
+./calview --workload 9 --record --frames 3752 --every 4 |
+  ffmpeg -f rawvideo -pix_fmt bgr0 -s 2048x808 -r 30 -i - -c:v libx264 -crf 22 -pix_fmt yuv420p out.mp4
+```
+
+## License
 
 [Apache License 2.0](LICENSE)

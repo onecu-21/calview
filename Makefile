@@ -6,7 +6,7 @@ CXXFLAGS = -std=c++20 -O3 -Wall -fsycl -fsycl-targets=nvptx64-nvidia-cuda --cuda
 LDFLAGS  = -Wl,-rpath,$(DPCPP)/lib
 LDLIBS   = $(shell pkg-config --libs sdl3)
 
-calview: src/main.cpp src/workloads.hpp
+calview: src/main.cpp src/workloads.hpp src/tensorphys.hpp
 	$(DPCPP)/bin/clang++ $(CXXFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
 
 test: calview
